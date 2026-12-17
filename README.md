@@ -39,8 +39,14 @@ of the original measurement.
 
 ### Modelling plan
 
-We compare three model families of increasing capacity on the same splits, same
-features, and same metrics:
+We pursue three plans. Plan 1 is the core deliverable and establishes whether the
+task is learnable at all. Plan 2 changes how the labels are used. Plan 3 attacks the
+limitation described in the next section head-on. All three share the same splits,
+the same input features, and the same metrics, so their numbers are comparable.
+
+#### Plan 1 — Per-antibiotic classifiers: baseline → MLP → 1D CNN
+
+One binary classifier per antibiotic, three model families of increasing capacity:
 
 1. **Logistic regression (baseline).** The 6,000 bins treated as a flat feature
    vector, with L2 regularization. This is the honest floor: any deep model has to
@@ -58,9 +64,62 @@ features, and same metrics:
    and local context carry information, and small mass shifts between runs should not
    change the prediction. Pooling gives some tolerance to that shift.
 
-**Evaluation.** Resistance labels are heavily imbalanced for most antibiotics, so we
+The weakness of this plan is that each drug is learned in isolation. Rare antibiotics
+have few labelled isolates, and a per-drug model cannot borrow strength from the
+others even though resistance phenotypes are strongly correlated (an isolate
+resistant to one β-lactam is often resistant to several).
+
+#### Plan 2 — One shared encoder, many antibiotics (multi-task)
+
+A single encoder over the spectrum feeding a separate output head per antibiotic,
+trained on all drugs jointly.
+
+The motivation is label sparsity. DRIAMS labels are *incomplete by design*: a given
+isolate was only tested against the panel the clinician ordered, so the label matrix
+is mostly missing entries rather than mostly negatives. We handle this with a **masked
+loss** — per-sample, the loss is computed only over the antibiotics that were actually
+tested, and missing entries contribute no gradient. This is the detail that makes or
+breaks the plan; treating missing as susceptible would silently corrupt every head.
+
+What we expect to learn: whether a shared representation helps the data-poor drugs
+(the correlated phenotypes act as auxiliary supervision) while costing little on the
+data-rich ones. The comparison against Plan 1's per-drug models, drug by drug and
+stratified by training-set size, is the result.
+
+A natural extension if time allows: **self-supervised pretraining.** DRIAMS contains
+far more spectra than labelled (spectrum, drug) pairs, since every isolate has a
+spectrum but only some have AST results for any given drug. A masked-bin
+reconstruction or autoencoder objective on the unlabelled spectra could pretrain the
+encoder before fine-tuning the heads.
+
+#### Plan 3 — Controlling for the confound: species-aware and site-invariant models
+
+Plans 1 and 2 measure *how well* resistance can be predicted. Plan 3 asks *what the
+prediction is actually based on*, and is the plan most directly tied to this
+project's main limitation. Three components:
+
+- **A species-only baseline.** Predict resistance from the species label alone,
+  ignoring the spectrum entirely — in effect, each species' empirical resistance rate.
+  This is the shortcut floor. If our spectral models barely beat it, then most of
+  their apparent skill is species identification wearing a trenchcoat, and we should
+  say so plainly.
+- **Within-species models.** Train and evaluate inside a single abundant species
+  (*E. coli*, *S. aureus*, *K. pneumoniae*), where species identity is held constant
+  and cannot serve as a cue. This is the hardest setting and the most informative: any
+  remaining signal is sub-species — clonal lineage at best, the mechanism at
+  improbable best. Performance here is the honest estimate of what the spectrum adds.
+- **Site-adversarial training.** Add a head that predicts which DRIAMS site a spectrum
+  came from, connected through a gradient-reversal layer, so the encoder is pushed
+  toward features that do *not* identify the site. If cross-site transfer improves
+  while within-site performance holds, we have evidence the model learned something
+  less parochial than local batch effects.
+
+### Evaluation
+
+**Metrics.** Resistance labels are heavily imbalanced for most antibiotics, so we
 report AUROC and AUPRC rather than accuracy, with class weighting or resampling
-during training, and we fix the splits so all three models see exactly the same data.
+during training, and we fix the splits so every model across all three plans sees
+exactly the same data.
 
 **Cross-site generalization test.** Beyond the usual random split, we train on one
 DRIAMS site and evaluate on a different one. Within-site performance can be
@@ -68,7 +127,8 @@ optimistic: isolates from the same hospital share clonal lineages, batch effects
 instrument settings, so a model can score well by recognizing the site rather than
 the phenotype. The train-on-A/test-on-B result is the number that says whether
 anything transferable was learned. We expect it to be meaningfully lower than the
-within-site number, and that gap is itself a finding worth reporting.
+within-site number, and that gap is itself a finding worth reporting. We run this
+test for all three plans, since Plan 3 exists partly to close that gap.
 
 ### Main limitation: the model learns a correlated signature, not the mechanism
 
@@ -101,9 +161,11 @@ The practical consequence: a correlation-based predictor can be useful, but it w
 fail on exactly the cases where it matters most — a susceptible isolate of a usually
 resistant clone, or a resistant isolate that acquired its gene recently and does not
 look like the usual carriers. It is a prior, not a measurement, and it should not be
-read as evidence that resistance mechanisms are visible in the spectrum. We treat the
-within-site/cross-site gap and the species-level breakdown as the main diagnostics
-for how much of our performance is this effect.
+read as evidence that resistance mechanisms are visible in the spectrum. Plan 3 above
+exists to measure this effect rather than leave it as a caveat: the species-only
+baseline bounds how much of our performance is species identification, the
+within-species models strip that cue away entirely, and the within-site/cross-site gap
+bounds how much is local epidemiology.
 
 ### Planned repository layout
 
