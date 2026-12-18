@@ -1,0 +1,7 @@
+.venv/
+.venv-gpu/
+.uv-cache/
+__pycache__/
+*.py[cod]
+data/
+results/
